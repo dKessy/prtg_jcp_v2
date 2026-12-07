@@ -5,18 +5,19 @@ export const DASHBOARD_URL =
 export const REFRESH_MS = 30000 // à aligner sur l'intervalle de scan des capteurs dans PRTG
 export const HIDDEN_CHANNELS = ['downtime', 'temps mort']
 
-// Couleurs par groupe : façade / tranche / intérieur / texte sur la façade
+// Couleurs par groupe : façade / teinte foncée / intérieur / texte sur la façade
+// Tons vifs et lumineux, légèrement chauds (texte crème), même teinte par groupe.
 const PALETTES = {
-  'RDS 1': { cover: '#1d4fd6', spine: '#153ba3', inside: '#f4f1ea', fg: '#ffffff' },
-  'RDS 2': { cover: '#1f4a3a', spine: '#163629', inside: '#efe6d4', fg: '#efe6d4' },
-  'Routeurs MikroTik': { cover: '#f26b1d', spine: '#c9520f', inside: '#141414', fg: '#141414' },
+  'RDS 1': { cover: '#2c5ce6', spine: '#1f45b8', inside: '#f6efe3', fg: '#fbf5ea' }, // bleu vif
+  'RDS 2': { cover: '#14794c', spine: '#0e5c39', inside: '#f1e7d6', fg: '#f6eedf' }, // vert émeraude
+  'Routeurs MikroTik': { cover: '#ff7a2a', spine: '#d95e14', inside: '#2b1e16', fg: '#2b1e16' }, // orange vif
 }
 const EXTRA = [
-  { cover: '#ecebe6', spine: '#cfccc4', inside: '#1a1a1a', fg: '#141414' },
-  { cover: '#c9b8ee', spine: '#a995d8', inside: '#f7d23e', fg: '#141414' },
-  { cover: '#121212', spine: '#000000', inside: '#d7ff3a', fg: '#f4f1ea' },
-  { cover: '#f5e72d', spine: '#d6c61b', inside: '#141414', fg: '#141414' },
-  { cover: '#ec3d8c', spine: '#bf2a6c', inside: '#ffe066', fg: '#ffffff' },
+  { cover: '#f7e6c4', spine: '#e0c79a', inside: '#2b1e16', fg: '#2b1e16' }, // lin
+  { cover: '#b88cf5', spine: '#9668d6', inside: '#efcf7a', fg: '#2b1e16' }, // lilas
+  { cover: '#2a1d17', spine: '#1a110d', inside: '#e9d9a8', fg: '#f6eedf' }, // expresso
+  { cover: '#ffcc2e', spine: '#e0aa0c', inside: '#2b1e16', fg: '#2b1e16' }, // moutarde
+  { cover: '#ff5a8c', spine: '#db3a6c', inside: '#f3d9a4', fg: '#2b1e16' }, // rose vif
 ]
 const extraByGroup = new Map()
 export function palette(group) {

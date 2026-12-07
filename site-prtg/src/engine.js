@@ -1,11 +1,14 @@
 // Moteur physique : un ressort par axe pour chaque module, une seule boucle requestAnimationFrame.
 // React rend le contenu des modules ; ce moteur ne touche qu'à leur transform / opacité.
 
-const KEYS = ['x', 'y', 'z', 'rx', 'ry', 'rz', 's', 'o', 'open']
-const K = { x: 120, y: 120, z: 140, rx: 160, ry: 160, rz: 120, s: 170, o: 90, open: 110 }
-const DAMP = { x: 17, y: 17, z: 20, rx: 18, ry: 18, rz: 15, s: 21, o: 19, open: 20 }
+const KEYS = ['x', 'y', 'z', 'rx', 'ry', 'rz', 's', 'o']
+const K = { x: 120, y: 120, z: 140, rx: 160, ry: 160, rz: 120, s: 170, o: 90 }
+const DAMP = { x: 17, y: 17, z: 20, rx: 18, ry: 18, rz: 15, s: 21, o: 19 }
 const BASE_TILTS = [-16, 12, -8, 15, -13, 9, -18, 11, -6, 17, -12, 7]
 const SAMPLES = 720
+// agrandissement de la carte cliquée : durée (s) et propriétés animées en douceur
+const GROW_S = 1.2
+const GROW_KEYS = ['x', 'y', 'z', 'rx', 'ry', 'rz', 's']
 
 export function createEngine(stage, opts) {
   const bodies = new Map() // id -> body
@@ -24,7 +27,7 @@ export function createEngine(stage, opts) {
     H = stage.clientHeight
     phone = W < 760
     BW = phone ? Math.min(W * 0.3, 140) : Math.max(130, Math.min(W * 0.128, 230))
-    BH = BW * 1.327
+    BH = BW * 1.4
     stage.style.setProperty('--bw', `${BW}px`)
     stage.style.setProperty('--bh', `${BH}px`)
     stage.style.setProperty('--bd', `${BW * 0.085}px`)
@@ -73,7 +76,7 @@ export function createEngine(stage, opts) {
       return
     }
     const i = bodies.size
-    const p = { x: W / 2, y: H * 0.45, z: 0, rx: 0, ry: 0, rz: 0, s: 0.15, o: 0, open: 0 }
+    const p = { x: W / 2, y: H * 0.45, z: 0, rx: 0, ry: 0, rz: 0, s: 0.15, o: 0 }
     const v = Object.fromEntries(KEYS.map((k) => [k, 0]))
     bodies.set(id, {
       id, i, el, shadow, p, v,
@@ -87,7 +90,7 @@ export function createEngine(stage, opts) {
 
   /* ---------- cibles ---------- */
   function targets(b, st, t, order) {
-    const T = { z: 0, rx: 0, ry: 0, rz: b.tilt, s: 1, o: 1, open: 0 }
+    const T = { z: 0, rx: 0, ry: 0, rz: b.tilt, s: 1, o: 1 }
     const { mx, my } = pointer
     const depth = 0.6 + b.seed * 0.8
 
@@ -96,16 +99,12 @@ export function createEngine(stage, opts) {
       return { ...T, x: W / 2, y: H * 0.45, s: 0.15, o: 0, rz: 0 }
     }
 
+    // carte cliquée : elle s'agrandit et reste immobile, bien à plat (texte net, lisible)
     if (st.focus === b.id) {
-      const s = phone ? Math.min(1.4, (0.34 * H) / BH) : Math.min(1.6, (0.56 * H) / BH)
+      const s = phone ? Math.min(1.8, (0.44 * H) / BH, (0.8 * W) / BW) : Math.min(2.4, (0.66 * H) / BH, (0.42 * W) / BW)
       const x = phone ? W / 2 : Math.max((BW * s) / 2 + 30, 0.53 * W - (BW * s) / 2 - 24)
-      const y = phone ? 0.34 * H : 0.5 * H
-      const opened = t - st.focusAt > 0.65
-      return {
-        x: x + (mx - 0.5) * 10, y: y + (my - 0.5) * 8, z: 120,
-        rx: (my - 0.5) * -6, ry: -12 + (mx - 0.5) * 10, rz: 0, s, o: 1,
-        open: opened ? (st.readOpen ? 0.92 : 0.12) : 0,
-      }
+      const y = phone ? 0.38 * H : 0.54 * H // sous la barre de recherche
+      return { x, y, z: 120, rx: 0, ry: 0, rz: 0, s, o: 1 }
     }
 
     const active = st.active.has(b.id)
@@ -134,7 +133,7 @@ export function createEngine(stage, opts) {
       const hov = st.hover === b.id && !drag
       return {
         x, y, z: hov ? 60 : 0, s: gs * (hov ? 1.07 : 1),
-        rx: (my - 0.5) * -10, ry: (mx - 0.5) * 14, rz: hov ? 0 : b.tilt * 0.15, o: 1, open: hov ? 0.06 : 0,
+        rx: (my - 0.5) * -10, ry: (mx - 0.5) * 14, rz: hov ? 0 : b.tilt * 0.15, o: 1,
       }
     }
 
@@ -162,12 +161,11 @@ export function createEngine(stage, opts) {
         y += ((y - pointer.y) / d) * push
       }
     }
-    const T2 = { x, y, z: 0, s, rx: (my - 0.5) * -16, ry: (mx - 0.5) * 22, rz, o: 1, open: 0 }
+    const T2 = { x, y, z: 0, s, rx: (my - 0.5) * -16, ry: (mx - 0.5) * 22, rz, o: 1 }
     if (st.hover === b.id && !drag) {
       T2.z = 70
       T2.s = s * 1.07
       T2.rz = rz * 0.45
-      T2.open = 0.06
     }
     return T2
   }
@@ -207,9 +205,24 @@ export function createEngine(stage, opts) {
         T.ry = pointer.vx * 3
         T.rx = -pointer.vy * 3
         T.o = 1
-        T.open = 0
       }
-      if (reduce) {
+      // carte cliquée : agrandissement progressif et fondu (courbe douce) au lieu du ressort
+      const grow = !reduce && st.focus === b.id && now - st.focusAt < GROW_S
+      if (grow && b.growAt !== st.focusAt) {
+        b.growAt = st.focusAt
+        b.from = { ...b.p }
+      }
+      if (grow) {
+        const k = Math.max(0, now - st.focusAt) / GROW_S
+        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2 // accélère puis ralentit
+        for (const key of GROW_KEYS) {
+          b.p[key] = b.from[key] + (T[key] - b.from[key]) * e
+          b.v[key] = 0
+        }
+        // fondu : la carte s'estompe légèrement au départ puis revient pleinement
+        b.p.o = 1 - 0.35 * Math.sin(Math.PI * Math.min(1, k * 1.25))
+        b.v.o = 0
+      } else if (reduce) {
         for (const key of KEYS) { b.p[key] = T[key]; b.v[key] = 0 }
       } else {
         const h = dt / 4
@@ -222,19 +235,36 @@ export function createEngine(stage, opts) {
           }
         }
       }
-      apply(b)
+      apply(b, st.focus === b.id)
     }
   }
 
-  function apply(b) {
-    const { x, y, z, rx, ry, rz, s, o, open } = b.p
-    b.el.style.transform =
-      `translate3d(${x - BW / 2}px, ${y - BH / 2}px, ${z}px) rotateZ(${rz}deg) rotateX(${rx}deg) rotateY(${ry}deg) scale(${Math.max(0.01, s)})`
+  function apply(b, focused = false) {
+    const { x, y, z, rx, ry, rz, s, o } = b.p
+    if (focused) {
+      // Carte agrandie : dessinée à sa vraie taille (police et dimensions réelles) au lieu d'être étirée
+      // par scale() et par la perspective, calée au pixel, sans profondeur : le texte reste net.
+      const w = BW * s, h = BH * s
+      b.el.style.setProperty('--bw', `${w.toFixed(1)}px`)
+      b.el.style.setProperty('--bh', `${h.toFixed(1)}px`)
+      b.el.style.willChange = 'auto'
+      const tilt = Math.abs(rz) > 0.05 ? ` rotate(${rz.toFixed(2)}deg)` : ''
+      b.el.style.transform = `translate(${Math.round(x - w / 2)}px, ${Math.round(y - h / 2)}px)${tilt}`
+      b.sized = true
+    } else {
+      if (b.sized) {
+        b.el.style.removeProperty('--bw')
+        b.el.style.removeProperty('--bh')
+        b.el.style.willChange = ''
+        b.sized = false
+      }
+      b.el.style.transform =
+        `translate3d(${x - BW / 2}px, ${y - BH / 2}px, ${z}px) rotateZ(${rz}deg) rotateX(${rx}deg) rotateY(${ry}deg) scale(${Math.max(0.01, s)})`
+    }
     b.el.style.opacity = Math.max(0, Math.min(1, o)).toFixed(3)
     b.el.style.zIndex = String(1000 + Math.round(z * 4))
     b.el.style.visibility = o < 0.01 ? 'hidden' : 'visible'
     if (b.b3d) {
-      b.b3d.style.setProperty('--open', Math.max(0, Math.min(1, open)).toFixed(4))
       b.b3d.style.setProperty('--gx', `${(ry * 2.2).toFixed(1)}%`)
     }
     if (b.shadow) {

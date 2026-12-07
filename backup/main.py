@@ -1,5 +1,7 @@
+import html
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +61,7 @@ _cache = {"ts": 0.0, "data": None}
 _dashboard_lock = threading.Lock()
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="prtg")
 _local = threading.local()
+_prtg_lock = threading.Lock()
 
 
 def _session() -> requests.Session:
@@ -76,7 +79,9 @@ def prtg_raw(path: str, params: dict):
     # safe="=," : on garde les "=" du token et les virgules des colonnes tels quels
     qs = urlencode({**params, "apitoken": PRTG_TOKEN}, safe="=,", doseq=True)
     try:
-        r = _session().get(f"{PRTG_URL}{path}?{qs}", verify=PRTG_VERIFY, timeout=10)
+        # une seule requête PRTG à la fois : en parallèle, PRTG refuse au hasard (HTTP 400 « pas de droits »)
+        with _prtg_lock:
+            r = _session().get(f"{PRTG_URL}{path}?{qs}", verify=PRTG_VERIFY, timeout=10)
     except requests.RequestException as e:
         print(f"[PRTG] {type(e).__name__}")  # pas de message complet : il contiendrait l'URL
         raise HTTPException(status_code=502, detail="PRTG injoignable")
@@ -300,6 +305,10 @@ def _ipfix_history(rng: str):
     return {"range": rng, "avg": avg, "points": points}
 
 
+_TAG = re.compile(r"<[^>]*>")
+_SPACES = re.compile(r"[ \t\r\n]+")  # l'espace insécable des milliers ("7 297 Ko") est conservée
+
+
 def _ipfix_toplist(subid: int, columns: str = "", with_xml: bool = False):
     """Les classements ne sont disponibles qu'en XML : on renvoie chaque <item> sous forme de dictionnaire."""
     r = prtg_raw("/api/table.xml", {
@@ -315,7 +324,8 @@ def _ipfix_toplist(subid: int, columns: str = "", with_xml: bool = False):
     for item in root.iter("item"):
         row = {}
         for child in item:
-            text = (child.text or "").strip()
+            # PRTG met du HTML dans les valeurs affichées ("37 <span>Mo</span>") : on garde le texte seul
+            text = _SPACES.sub(" ", html.unescape(_TAG.sub("", child.text or ""))).strip()
             # PRTG répète <value channel="IP de l'expéditeur" channelid="5">…</value> : une colonne par attribut channel
             ch = child.get("channel")
             if ch is not None:
@@ -356,19 +366,15 @@ def ipfix(range: str = "10h"):
         if cached and time.time() - cached[0] < ttl:
             return cached[1]
 
-        # les 6 appels PRTG partent en même temps au lieu de l'un après l'autre
-        f_sensor = _pool.submit(_part, _ipfix_sensor)
-        f_channels = _pool.submit(_part, _ipfix_channels)
-        f_history = _pool.submit(_part, lambda: _ipfix_history(range))
-        f_tops = {subid: _pool.submit(_part, lambda subid=subid: _ipfix_toplist(subid)) for subid in IPFIX_TOPLISTS}
-
+        # Appels PRTG l'un après l'autre : en parallèle, PRTG refuse au hasard certains classements
+        # (« pas de droits », HTTP 400) et renvoie une liste de capteurs vide.
         errors = {}
-        sensor, errors["sensor"] = f_sensor.result()
-        channels, errors["channels"] = f_channels.result()
-        history, errors["history"] = f_history.result()
+        sensor, errors["sensor"] = _part(_ipfix_sensor)
+        channels, errors["channels"] = _part(_ipfix_channels)
+        history, errors["history"] = _part(lambda: _ipfix_history(range))
         toplists = []
-        for subid, fut in f_tops.items():
-            top, err = fut.result()
+        for subid in IPFIX_TOPLISTS:
+            top, err = _part(lambda subid=subid: _ipfix_toplist(subid))
             toplists.append(top or {"subid": subid, "title": IPFIX_TOPLISTS[subid], "rows": [], "error": err})
 
         result = {
