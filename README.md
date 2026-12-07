@@ -37,3 +37,8 @@ Puis ouvrir http://localhost:5173 — ou http://localhost:5173/?demo pour voir l
 - Endpoint : `GET /api/prtg/ipfix?range=10h|2j|30j`. Si une partie échoue (historique, classement…), le reste s'affiche quand même.
 - Les classements sont lus via `table.xml?content=topdata`. Pour voir les colonnes exactes renvoyées par votre PRTG :
   http://localhost:8000/api/prtg/ipfix/raw/1 (puis 2 et 3).
+
+## Sécurité HTTPS (optionnel)
+
+Par défaut, le certificat de PRTG n'est pas vérifié (certificat auto-signé). Pour le vérifier, ajoutez dans `backup/.env` :
+`PRTG_VERIFY=C:\chemin\vers\prtg.pem` (certificat exporté depuis PRTG), ou `PRTG_VERIFY=true` si le certificat est public.

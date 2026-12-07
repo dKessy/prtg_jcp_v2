@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { usePolling } from './usePolling.js'
 import './ipfix.css'
 import { tone } from './data.js'
 import {
@@ -343,7 +344,7 @@ function TopWindow({ top, period, big, onToggle, volumes }) {
 }
 
 /* ---------------- section IPFIX ---------------- */
-export default function Ipfix({ demo }) {
+function Ipfix({ demo }) {
   const [range, setRange] = useState('10h')
   const [data, setData] = useState(() => (demo ? demoIpfix('10h') : null))
   const [error, setError] = useState(null)
@@ -367,11 +368,7 @@ export default function Ipfix({ demo }) {
     }
   }, [demo])
 
-  useEffect(() => {
-    load(range)
-    const id = setInterval(() => load(range), IPFIX_REFRESH_MS)
-    return () => clearInterval(id)
-  }, [load, range])
+  usePolling(() => load(range), IPFIX_REFRESH_MS, [range, load])
 
   const traffic = useMemo(() => buildTraffic(data), [data])
   const total = traffic.channels.find((c) => c.total)
@@ -482,3 +479,6 @@ export default function Ipfix({ demo }) {
     </section>
   )
 }
+
+// la section ne se redessine que si ses propres données changent
+export default memo(Ipfix)

@@ -1,7 +1,8 @@
-import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Component, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { createEngine } from './engine.js'
 import Ipfix from './Ipfix.jsx'
+import { usePolling } from './usePolling.js'
 import {
   DASHBOARD_URL, REFRESH_MS, TONE_LABEL, demoItems, getGauge, normalize, palette,
   placeholderItems, plainText, sensorId, tone, visibleChannels,
@@ -59,7 +60,7 @@ function Arrow() {
 }
 
 /* ---------- le module 3D (un capteur) ---------- */
-function Module({ sensor, onRef, onGrab, onHover }) {
+const Module = memo(function Module({ sensor, onRef, onGrab, onHover }) {
   const id = sensorId(sensor)
   const pal = palette(sensor.group)
   const t = tone(sensor.status_raw)
@@ -115,7 +116,7 @@ function Module({ sensor, onRef, onGrab, onHover }) {
       </div>
     </div>
   )
-}
+})
 
 /* ---------- module miniature dans le titre ---------- */
 function MiniModule({ items, onShuffle }) {
@@ -150,12 +151,21 @@ function MiniModule({ items, onShuffle }) {
   )
 }
 
+/* ---------- « il y a X s » : seule cette pastille se redessine chaque seconde ---------- */
+function Ago({ at }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
+  return <span className="ago">{at ? `${Math.max(0, Math.round((now - at) / 1000))} s` : '—'}</span>
+}
+
 /* ---------- application ---------- */
 export default function App() {
   const [items, setItems] = useState(() => (DEMO ? demoItems() : placeholderItems()))
   const [error, setError] = useState(null)
   const [updatedAt, setUpdatedAt] = useState(DEMO ? Date.now() : null)
-  const [now, setNow] = useState(Date.now())
   const [layout, setLayout] = useState('orbit')
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState(null)
@@ -199,12 +209,8 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => {
-    load()
-    const refresh = setInterval(load, REFRESH_MS)
-    const clock = setInterval(() => setNow(Date.now()), 1000)
-    return () => { clearInterval(refresh); clearInterval(clock) }
-  }, [load])
+  // rafraîchissement automatique, en pause quand l'onglet est caché
+  usePolling(load, REFRESH_MS)
 
   const say = useCallback((msg) => {
     setToast({ msg, k: Math.random() })
@@ -362,7 +368,7 @@ export default function App() {
     setFocus(null)
     engineRef.current?.kick(1)
   }
-  const shuffle = () => { engineRef.current?.shuffle(); say('Capteurs mélangés') }
+  const shuffle = useCallback(() => { engineRef.current?.shuffle(); say('Capteurs mélangés') }, [say])
 
   const pin = (id) => {
     if (pinned.includes(id)) { setPinned(pinned.filter((p) => p !== id)); say('Retiré des épinglés'); return }
@@ -388,7 +394,6 @@ export default function App() {
   }
 
   /* ----- rendu ----- */
-  const secondes = updatedAt ? Math.max(0, Math.round((now - updatedAt) / 1000)) : null
   const online = DEMO || (!error && updatedAt !== null)
   const fs = focus ? byId.get(focus) : null
   const ft = fs ? tone(fs.status_raw) : 'idle'
@@ -458,7 +463,7 @@ export default function App() {
           <button type="button" className={`pill status ${DEMO ? 'demo' : online ? 'on' : 'off'}`} onClick={load} title="Actualiser">
             <span className="dot" />
             {DEMO ? 'Démo' : online ? 'En ligne' : 'Hors ligne'}
-            <span className="ago">{secondes !== null ? `${secondes} s` : '—'}</span>
+            <Ago at={updatedAt} />
             <svg className="refresh" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
           <div className="shelf" ref={shelfRef}>

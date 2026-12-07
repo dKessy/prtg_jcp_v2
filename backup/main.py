@@ -1,6 +1,8 @@
 import json
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -11,10 +13,16 @@ import urllib3
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 load_dotenv()
-# PRTG utilise souvent un certificat auto-signé
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# Vérification du certificat HTTPS de PRTG : chemin d'un fichier .pem/.crt, "true" (certificat public)
+# ou vide = pas de vérification (certificat auto-signé, comportement d'origine).
+_verify = os.getenv("PRTG_VERIFY", "").strip()
+PRTG_VERIFY = True if _verify.lower() in ("1", "true", "oui", "yes") else (_verify or False)
+if PRTG_VERIFY is False:
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 PRTG_URL = os.getenv("PRTG_URL", "").rstrip("/")
 PRTG_TOKEN = os.getenv("PRTG_TOKEN", "").strip()
@@ -33,11 +41,13 @@ IPFIX_TOPNUMBER = os.getenv("IPFIX_TOPNUMBER", "live").strip() or "live"
 # L'interface PRTG demande columns=position,value_ : "value_" renvoie tous les champs du classement,
 # octets compris (avec "value", PRTG répond « Introuvable » pour les octets).
 IPFIX_TOPLIST_COLUMNS = os.getenv("IPFIX_TOPLIST_COLUMNS", "").strip() or "position,value_"
-IPFIX_CACHE_SECONDS = 60
+# durée de cache par plage : l'historique long bouge peu
+IPFIX_CACHE_SECONDS = {"10h": 60, "2j": 300, "30j": 900}
 # plage -> (durée, moyenne en secondes)
 IPFIX_RANGES = {"10h": (timedelta(hours=10), 300), "2j": (timedelta(days=2), 3600), "30j": (timedelta(days=30), 21600)}
 
 app = FastAPI()
+app.add_middleware(GZipMiddleware, minimum_size=1000)  # l'historique 30 j pèse lourd non compressé
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -46,6 +56,16 @@ app.add_middleware(
 )
 
 _cache = {"ts": 0.0, "data": None}
+_dashboard_lock = threading.Lock()
+_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="prtg")
+_local = threading.local()
+
+
+def _session() -> requests.Session:
+    """Une session par thread : la connexion HTTPS vers PRTG est réutilisée (pas de nouvelle poignée TLS à chaque appel)."""
+    if not hasattr(_local, "s"):
+        _local.s = requests.Session()
+    return _local.s
 
 
 def prtg_raw(path: str, params: dict):
@@ -54,9 +74,9 @@ def prtg_raw(path: str, params: dict):
         raise HTTPException(status_code=500, detail="PRTG_URL ou PRTG_TOKEN manquant dans .env")
 
     # safe="=," : on garde les "=" du token et les virgules des colonnes tels quels
-    qs = urlencode({**params, "apitoken": PRTG_TOKEN}, safe="=,")
+    qs = urlencode({**params, "apitoken": PRTG_TOKEN}, safe="=,", doseq=True)
     try:
-        r = requests.get(f"{PRTG_URL}{path}?{qs}", verify=False, timeout=10)
+        r = _session().get(f"{PRTG_URL}{path}?{qs}", verify=PRTG_VERIFY, timeout=10)
     except requests.RequestException as e:
         print(f"[PRTG] {type(e).__name__}")  # pas de message complet : il contiendrait l'URL
         raise HTTPException(status_code=502, detail="PRTG injoignable")
@@ -128,34 +148,69 @@ def dashboard():
     """Renvoie les capteurs listés dans sensors.json, prêts à afficher."""
     if _cache["data"] is not None and time.time() - _cache["ts"] < CACHE_SECONDS:
         return _cache["data"]
+    # un seul calcul à la fois : deux onglets ouverts n'interrogent pas PRTG deux fois
+    with _dashboard_lock:
+        if _cache["data"] is not None and time.time() - _cache["ts"] < CACHE_SECONDS:
+            return _cache["data"]
+        resultat = _build_dashboard()
+        _cache.update(ts=time.time(), data=resultat)
+        return resultat
 
+
+def _sensor_channels(sensor_id: int):
+    ch = prtg_get("/api/table.json", {
+        "content": "channels",
+        "output": "json",
+        "id": sensor_id,
+        "columns": "name,lastvalue",
+    })
+    return [
+        {"name": c.get("name"), "value": c.get("lastvalue")}
+        for c in ch.get("channels", [])
+        if c.get("name") != "Downtime"  # canal technique ajouté par PRTG
+    ]
+
+
+def _build_dashboard():
     config = load_sensors()
+    ids = sorted({c["id"] for c in config if isinstance(c.get("id"), int)})
+    # uniquement les capteurs de sensors.json (au lieu des 2000 premiers du serveur)
     data = prtg_get("/api/table.json", {
         "content": "sensors",
         "output": "json",
         "columns": "objid,device,sensor,status,status_raw,lastvalue,message",
-        "count": 2000,
+        "count": max(len(ids), 1),
+        "filter_objid": ids,
     })
-    par_id = {int(s["objid"]): s for s in data.get("sensors", [])}
+    par_id = {int(s["objid"]): s for s in data.get("sensors", []) if int(s.get("objid") or 0) in ids}
+    if ids and not par_id:
+        # filtre non pris en charge par cette version de PRTG : on revient à la liste complète
+        data = prtg_get("/api/table.json", {
+            "content": "sensors",
+            "output": "json",
+            "columns": "objid,device,sensor,status,status_raw,lastvalue,message",
+            "count": 2000,
+        })
+        par_id = {int(s["objid"]): s for s in data.get("sensors", [])}
+
+    # canaux de tous les capteurs concernés, en parallèle
+    with_channels = {c["id"] for c in config if c.get("channels") and c.get("id") in par_id}
+    futures = {sid: _pool.submit(_sensor_channels, sid) for sid in with_channels}
 
     resultat = []
     for cfg in config:
-        s = par_id.get(cfg.get("id"))
-        if not s:
-            resultat.append({
-                "key": cfg.get("key"),
-                "label": cfg.get("label"),
-                "group": cfg.get("group"),
-                "wide": bool(cfg.get("wide")),
-                "found": False,
-            })
-            continue
-
-        item = {
+        base = {
             "key": cfg.get("key"),
             "label": cfg.get("label"),
             "group": cfg.get("group"),
             "wide": bool(cfg.get("wide")),
+        }
+        s = par_id.get(cfg.get("id"))
+        if not s:
+            resultat.append({**base, "found": False})
+            continue
+        item = {
+            **base,
             "found": True,
             "device": s.get("device"),
             "status": s.get("status"),
@@ -163,26 +218,15 @@ def dashboard():
             "value": s.get("lastvalue"),
             "message": s.get("message"),
         }
-        if cfg.get("channels"):
-            ch = prtg_get("/api/table.json", {
-                "content": "channels",
-                "output": "json",
-                "id": cfg["id"],
-                "columns": "name,lastvalue",
-            })
-            item["channels"] = [
-                {"name": c.get("name"), "value": c.get("lastvalue")}
-                for c in ch.get("channels", [])
-                if c.get("name") != "Downtime"  # canal technique ajouté par PRTG
-            ]
+        if cfg["id"] in futures:
+            item["channels"] = futures[cfg["id"]].result()
         resultat.append(item)
-
-    _cache.update(ts=time.time(), data=resultat)
     return resultat
 
 # ---------------------------------------------------------------- IPFIX
 
 _ipfix_cache = {}
+_ipfix_locks = {r: threading.Lock() for r in IPFIX_RANGES}
 
 
 def _num(v):
@@ -302,30 +346,42 @@ def ipfix(range: str = "10h"):
     if range not in IPFIX_RANGES:
         raise HTTPException(status_code=400, detail=f"range doit valoir {', '.join(IPFIX_RANGES)}")
 
+    ttl = IPFIX_CACHE_SECONDS[range]
     cached = _ipfix_cache.get(range)
-    if cached and time.time() - cached[0] < IPFIX_CACHE_SECONDS:
+    if cached and time.time() - cached[0] < ttl:
         return cached[1]
 
-    errors = {}
-    sensor, errors["sensor"] = _part(_ipfix_sensor)
-    channels, errors["channels"] = _part(_ipfix_channels)
-    history, errors["history"] = _part(lambda: _ipfix_history(range))
-    toplists = []
-    for subid in IPFIX_TOPLISTS:
-        top, err = _part(lambda subid=subid: _ipfix_toplist(subid))
-        toplists.append(top or {"subid": subid, "title": IPFIX_TOPLISTS[subid], "rows": [], "error": err})
+    with _ipfix_locks[range]:
+        cached = _ipfix_cache.get(range)
+        if cached and time.time() - cached[0] < ttl:
+            return cached[1]
 
-    result = {
-        "id": IPFIX_SENSOR_ID,
-        "sensor": sensor,
-        "channels": channels or [],
-        "history": history or {"range": range, "points": []},
-        "toplists": toplists,
-        "errors": {k: v for k, v in errors.items() if v},
-    }
-    if not result["errors"] and all(not t.get("error") for t in toplists):
-        _ipfix_cache[range] = (time.time(), result)
-    return result
+        # les 6 appels PRTG partent en même temps au lieu de l'un après l'autre
+        f_sensor = _pool.submit(_part, _ipfix_sensor)
+        f_channels = _pool.submit(_part, _ipfix_channels)
+        f_history = _pool.submit(_part, lambda: _ipfix_history(range))
+        f_tops = {subid: _pool.submit(_part, lambda subid=subid: _ipfix_toplist(subid)) for subid in IPFIX_TOPLISTS}
+
+        errors = {}
+        sensor, errors["sensor"] = f_sensor.result()
+        channels, errors["channels"] = f_channels.result()
+        history, errors["history"] = f_history.result()
+        toplists = []
+        for subid, fut in f_tops.items():
+            top, err = fut.result()
+            toplists.append(top or {"subid": subid, "title": IPFIX_TOPLISTS[subid], "rows": [], "error": err})
+
+        result = {
+            "id": IPFIX_SENSOR_ID,
+            "sensor": sensor,
+            "channels": channels or [],
+            "history": history or {"range": range, "points": []},
+            "toplists": toplists,
+            "errors": {k: v for k, v in errors.items() if v},
+        }
+        if not result["errors"] and all(not t.get("error") for t in toplists):
+            _ipfix_cache[range] = (time.time(), result)
+        return result
 
 
 @app.get("/api/prtg/ipfix/rawjson/{subid}")
