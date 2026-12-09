@@ -89,7 +89,7 @@ Commandes utiles :
 À savoir :
 
 - la VM doit pouvoir joindre le serveur PRTG (`PRTG_URL`) : l'installation le vérifie à la fin ;
-- le token ne quitte jamais la VM, mais quiconque l'ouvre voit les données PRTG : le laisser sur le réseau interne, ou activer le mot de passe ;
+- le token ne quitte jamais la VM, mais quiconque ouvre le site voit les données PRTG : le laisser sur le réseau interne, ou activer le mot de passe ;
 - `backup/.env` n'est lisible que par le service (`chmod 600`) ;
 - `sensors.json` est relu en direct par le backend ; relancer `update.sh` pour que les cartes vides du site le reprennent aussi ;
 - pour HTTPS, voir la fin de `deploy/nginx-prtg-jcp.conf` (certbot ou certificat interne).
