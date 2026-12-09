@@ -1,7 +1,8 @@
 import sensorsConfig from '../../backup/sensors.json'
 
-export const DASHBOARD_URL =
-  import.meta.env.VITE_DASHBOARD_URL || 'http://localhost:8000/api/prtg/dashboard'
+// Adresse relative : en production nginx relaie /api vers le backend,
+// en développement c'est Vite qui le fait (voir vite.config.js)
+export const DASHBOARD_URL = import.meta.env.VITE_DASHBOARD_URL || '/api/prtg/dashboard'
 export const REFRESH_MS = 30000 // à aligner sur l'intervalle de scan des capteurs dans PRTG
 export const HIDDEN_CHANNELS = ['downtime', 'temps mort']
 

@@ -52,7 +52,10 @@ app = FastAPI()
 app.add_middleware(GZipMiddleware, minimum_size=1000)  # l'historique 30 j pèse lourd non compressé
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    # En production le site et l'API sont servis par nginx sur la même adresse : CORS ne sert pas.
+    # CORS_ORIGINS permet d'ajouter d'autres origines (séparées par des virgules) si besoin.
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"]
+    + [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()],
     allow_methods=["GET"],
     allow_headers=["*"],
 )
@@ -110,7 +113,9 @@ def load_sensors():
 
 
 @app.get("/")
+@app.get("/api/health")
 def root():
+    """Vérification rapide que le backend tourne (utilisée après l'installation)."""
     return {"status": "ok"}
 
 

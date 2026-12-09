@@ -42,3 +42,54 @@ Puis ouvrir http://localhost:5173 — ou http://localhost:5173/?demo pour voir l
 
 Par défaut, le certificat de PRTG n'est pas vérifié (certificat auto-signé). Pour le vérifier, ajoutez dans `backup/.env` :
 `PRTG_VERIFY=C:\chemin\vers\prtg.pem` (certificat exporté depuis PRTG), ou `PRTG_VERIFY=true` si le certificat est public.
+
+## Déployer sur une VM Debian (12 ou 13)
+
+Le site tourne derrière **nginx** : nginx sert les pages compilées et relaie `/api/` vers le backend Python, qui écoute seulement en local (`127.0.0.1:8000`) et tourne en service **systemd** (redémarre seul en cas d'erreur et au démarrage de la VM).
+
+```bash
+sudo apt update && sudo apt install -y git
+sudo git clone https://github.com/dKessy/prtg_jcp_v2 /opt/prtg-jcp
+cd /opt/prtg-jcp && sudo bash deploy/install.sh
+```
+
+Puis mettre le token PRTG et redémarrer :
+
+```bash
+sudo nano /opt/prtg-jcp/backup/.env
+sudo systemctl restart prtg-jcp
+```
+
+Le site est alors sur `http://IP-de-la-VM/` (`/?demo` pour la démo).
+
+Options de `install.sh` :
+
+- `SERVER_NAME=moniteur.exemple.local` : nom du site (par défaut, n'importe quelle adresse) ;
+- `SITE_USER=admin SITE_PASSWORD='...'` : protège tout le site par un mot de passe.
+
+```bash
+sudo SITE_USER=admin SITE_PASSWORD='MotDePasse' bash deploy/install.sh
+```
+
+Mettre à jour après un `git push` :
+
+```bash
+cd /opt/prtg-jcp && sudo bash deploy/update.sh
+```
+
+Commandes utiles :
+
+| But | Commande |
+|---|---|
+| État du backend | `systemctl status prtg-jcp` |
+| Journal du backend | `journalctl -u prtg-jcp -f` |
+| Tester l'API | `curl http://127.0.0.1:8000/api/health` |
+| Tester nginx | `sudo nginx -t` |
+
+À savoir :
+
+- la VM doit pouvoir joindre le serveur PRTG (`PRTG_URL`) : l'installation le vérifie à la fin ;
+- le token ne quitte jamais la VM, mais quiconque l'ouvre voit les données PRTG : le laisser sur le réseau interne, ou activer le mot de passe ;
+- `backup/.env` n'est lisible que par le service (`chmod 600`) ;
+- `sensors.json` est relu en direct par le backend ; relancer `update.sh` pour que les cartes vides du site le reprennent aussi ;
+- pour HTTPS, voir la fin de `deploy/nginx-prtg-jcp.conf` (certbot ou certificat interne).
