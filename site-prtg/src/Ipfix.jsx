@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePolling } from './usePolling.js'
 import './ipfix.css'
-import { tone } from './data.js'
+import { plainText, tone } from './data.js'
 import {
   COLORS, IPFIX_REFRESH_MS, IPFIX_URL, OTHER_COLOR, RANGES, analyzeToplist, buildTraffic,
   buildSummary, demoIpfix, formatBytes, formatKbit, pct, protoName, shortHost,
@@ -473,7 +473,7 @@ function Ipfix({ demo }) {
           <p className="ip-kicker">Capteur IPFIX · #{data?.id ?? '—'}{data?.demo ? ' · démo' : ''}</p>
           <h2 id="ipfix-title">Ce qui passe sur le réseau,<br />protocole par protocole.</h2>
           <p className="ip-sub">
-            {s ? <>{s.device} · dernière analyse {s.lastcheck ? String(s.lastcheck).replace(/<[^>]*>/g, '') : '—'} · intervalle {s.interval || '—'}</> : 'Trafic analysé par le capteur IPFIX de PRTG.'}
+            {s ? <>{s.device} · dernière analyse {s.lastcheck ? plainText(s.lastcheck) : '—'} · intervalle {s.interval || '—'}</> : 'Trafic analysé par le capteur IPFIX de PRTG.'}
           </p>
         </div>
         <div className="ip-actions">
