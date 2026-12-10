@@ -4,7 +4,7 @@ import './ipfix.css'
 import { tone } from './data.js'
 import {
   COLORS, IPFIX_REFRESH_MS, IPFIX_URL, OTHER_COLOR, RANGES, analyzeToplist, buildTraffic,
-  demoIpfix, formatBytes, formatKbit, pct, protoName, shortHost,
+  buildSummary, demoIpfix, formatBytes, formatKbit, pct, protoName, shortHost,
 } from './ipfix.js'
 
 const TAU = Math.PI * 2
@@ -343,6 +343,87 @@ function TopWindow({ top, period, big, onToggle, volumes }) {
   )
 }
 
+/* ---------------- en bref : IPFIX simplifié ---------------- */
+function Bars({ items, unit, colorOf, render }) {
+  const max = Math.max(...items.map((x) => x.value), 1)
+  return (
+    <ol className="sm-bars">
+      {items.map((it, i) => (
+        <li key={it.key ?? it.raw ?? i}>
+          <div className="sm-row">
+            {render(it, i)}
+            <span className="sm-val">{it.value ? pct(it.pct) : '–'}{unit && <em>{unit(it)}</em>}</span>
+          </div>
+          <span className="sm-track"><i style={{ width: `${(it.value / max) * 100}%`, background: colorOf(it, i) }} /></span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function Summary({ data, volumes }) {
+  const sm = useMemo(() => buildSummary(data, volumes), [data, volumes])
+  const bytes = (b) => (it) => (b === 'bytes' || b === 'channel-volume' ? formatBytes(it.value) : null)
+  const top = sm.machines[0]
+  const fam = sm.families.find((f) => f.key !== 'Autre' && f.label !== 'Divers') || sm.families[0]
+  const tr = sm.protocols[0]
+  const svc = sm.ports[0]
+  if (!top && !fam && !tr) return null
+  return (
+    <div className="win summary">
+      <header className="win-bar">
+        <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+        <div className="win-t"><h3>En bref</h3><p>le trafic IPFIX résumé simplement · classement du quart d’heure en cours</p></div>
+      </header>
+      <p className="sm-lead">
+        {top && <>Ce qui consomme le plus en ce moment : <b>{shortHost(top.name, 40)}</b>{top.ip && top.ip !== top.name ? ` (${top.ip})` : ''}, présent dans <b>{pct(top.pct)}</b> du trafic. </>}
+        {fam && <>Type de trafic principal : <b>{fam.label.toLowerCase()}</b> ({pct(fam.pct)}). </>}
+        {tr && <>Il passe à <b>{pct(tr.pct)} en {tr.key}</b>{svc ? <>, principalement par <b>{svc.label}</b></> : ''}.</>}
+      </p>
+      <div className="sm-cols">
+        <section className="sm-col">
+          <h4><span>1</span>Qui consomme le plus</h4>
+          {sm.machines.length ? (
+            <Bars items={sm.machines.slice(0, 6)} unit={bytes(sm.basis)} colorOf={(_, i) => COLORS[i % COLORS.length]}
+              render={(m) => (
+                <span className="sm-name" title={m.raw}>
+                  <b>{shortHost(m.name, 34)}</b>
+                  <small>{m.ip && m.ip !== m.name ? `${m.ip} · ` : ''}{m.local ? 'réseau interne' : 'Internet'}</small>
+                </span>
+              )} />
+          ) : <p className="sm-empty">Pas de classement des adresses.</p>}
+        </section>
+        <section className="sm-col">
+          <h4><span>2</span>Quel type de trafic</h4>
+          {sm.families.length ? (
+            <Bars items={sm.families.slice(0, 6)} unit={bytes(sm.familyBasis)} colorOf={(f, i) => (f.key === 'Autre' ? OTHER_COLOR : COLORS[i % COLORS.length])}
+              render={(f) => (
+                <span className="sm-name"><b>{f.label}</b><small>{f.hint || f.key}</small></span>
+              )} />
+          ) : <p className="sm-empty">Pas de classement des protocoles.</p>}
+        </section>
+        <section className="sm-col">
+          <h4><span>3</span>Quel protocole</h4>
+          {sm.protocols.length > 0 && (
+            <div className="sm-split" role="img" aria-label={sm.protocols.map((p) => `${p.key} ${pct(p.pct)}`).join(', ')}>
+              {sm.protocols.map((p, i) => (
+                <span key={p.key} style={{ flexGrow: Math.max(p.pct, 6), background: COLORS[i % COLORS.length] }}>
+                  <b>{p.key}</b>{pct(p.pct)}
+                </span>
+              ))}
+            </div>
+          )}
+          {sm.ports.length ? (
+            <Bars items={sm.ports.slice(0, 5)} unit={bytes(sm.connBasis)} colorOf={() => '#141414'}
+              render={(p) => (<span className="sm-name"><b>{p.label}</b><small>port {p.port}</small></span>)} />
+          ) : <p className="sm-empty">Pas de classement des connexions.</p>}
+          <p className="sm-help"><b>TCP</b> : échanges fiables (web, e-mail, fichiers). <b>UDP</b> : échanges rapides sans accusé (DNS, voix, bureau à distance). <b>GRE</b> : tunnels VPN entre sites.</p>
+        </section>
+      </div>
+    </div>
+  )
+}
+
 /* ---------------- section IPFIX ---------------- */
 function Ipfix({ demo }) {
   const [range, setRange] = useState('10h')
@@ -475,6 +556,7 @@ function Ipfix({ demo }) {
           </table>
         </div>
       </div>
+      <Summary data={data} volumes={traffic.volumes} />
       <p className="ip-foot">Moniteur PRTG JCP · données IPFIX rafraîchies toutes les 60 s</p>
     </section>
   )

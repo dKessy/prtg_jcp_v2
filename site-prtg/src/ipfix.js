@@ -28,7 +28,7 @@ export function formatKbit(k) {
   if (k >= 1000) return `${nf(2).format(k / 1000)} Mbit/s`
   return `${nf(2).format(k)} Kbit/s`
 }
-export const pct = (p) => (p < 1 ? '< 1 %' : `${nf(0).format(p)} %`)
+export const pct = (p) => (p < 1 ? '< 1 %' : `${nf(0).format(p)} %`)
 
 /* ---------------- canaux + historique ---------------- */
 const SUFFIX = /\s*\((volume|speed|débit|debit|vitesse|vélocité)\)\s*$/i
@@ -258,4 +258,115 @@ export function demoIpfix(range = '10h') {
     ],
     errors: {},
   }
+}
+
+/* ---------------- résumé simplifié ---------------- */
+// explication en mots simples des canaux PRTG
+const CATEGORY = {
+  www: ['Navigation web', 'sites internet, HTTPS, applications en ligne'],
+  various: ['Divers', 'trafic que PRTG ne classe dans aucune autre famille'],
+  infrastructure: ['Services réseau', 'DNS, DHCP, supervision, synchronisation'],
+  mail: ['Messagerie', 'envoi et réception des e-mails'],
+  'remote control': ['Bureau à distance', 'sessions RDS, prise en main à distance'],
+  netbios: ['Partage Windows', 'dossiers partagés, imprimantes, voisinage réseau'],
+  'ftp/p2p': ['Transfert de fichiers', 'FTP, pair-à-pair'],
+  chat: ['Messagerie instantanée', 'discussions en ligne'],
+  citrix: ['Citrix', 'applications publiées'],
+  autre: ['Autre', 'trafic non reconnu'],
+}
+export const category = (name) => {
+  const c = CATEGORY[String(name || '').trim().toLowerCase()]
+  return c ? { label: c[0], hint: c[1] } : { label: name, hint: '' }
+}
+
+const PORTS = {
+  20: 'FTP', 21: 'FTP', 22: 'SSH', 23: 'Telnet', 25: 'SMTP (e-mail)', 53: 'DNS', 67: 'DHCP', 68: 'DHCP', 80: 'HTTP (web)',
+  110: 'POP3 (e-mail)', 123: 'NTP (heure)', 137: 'NetBIOS', 138: 'NetBIOS', 139: 'NetBIOS', 143: 'IMAP (e-mail)', 161: 'SNMP',
+  389: 'LDAP (annuaire)', 443: 'HTTPS (web sécurisé)', 445: 'SMB (partage Windows)', 465: 'SMTPS (e-mail)', 514: 'Syslog',
+  587: 'SMTP (e-mail)', 636: 'LDAPS (annuaire)', 993: 'IMAPS (e-mail)', 995: 'POP3S (e-mail)', 1194: 'OpenVPN', 1433: 'SQL Server',
+  1723: 'PPTP (VPN)', 3306: 'MySQL', 3389: 'RDP (bureau à distance)', 3391: 'RDP via passerelle', 4739: 'IPFIX (supervision)',
+  5060: 'SIP (téléphonie)', 8080: 'HTTP alternatif', 8291: 'Winbox (MikroTik)', 8443: 'HTTPS alternatif',
+}
+const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/
+
+// "SRV-BROKER (10.10.86.11)" -> { name: 'SRV-BROKER', ip: '10.10.86.11', local: true }
+export function parseHost(s) {
+  s = String(s || '').trim()
+  let m = s.match(/^\[([^\]]+)\]$/)
+  if (m) return { name: m[1], ip: m[1], local: PRIVATE.test(m[1]) }
+  m = s.match(/^(.*?)\s*\(([^)]+)\)$/)
+  const name = m ? m[1] : s
+  const ip = m ? m[2] : (/^[\d.]+$/.test(s) ? s : '')
+  return { name: name || ip, ip, local: ip ? PRIVATE.test(ip) : /\.local$/i.test(name) }
+}
+
+// port « de service » d'une connexion : le port connu, sinon le plus petit
+function servicePort(a, b) {
+  const pa = parseInt(a, 10), pb = parseInt(b, 10)
+  if (PORTS[pa] && !PORTS[pb]) return pa
+  if (PORTS[pb] && !PORTS[pa]) return pb
+  if (Number.isNaN(pa)) return Number.isNaN(pb) ? null : pb
+  if (Number.isNaN(pb)) return pa
+  return Math.min(pa, pb)
+}
+
+const share = (map, total) => [...map].map(([k, v]) => ({ key: k, value: v, pct: total ? (v / total) * 100 : 0 }))
+  .sort((a, b) => b.value - a.value)
+
+/**
+ * Résume les classements IPFIX : machines qui consomment le plus, familles de trafic,
+ * TCP/UDP et services (ports) les plus utilisés.
+ */
+export function buildSummary(data, volumes) {
+  const lists = (data?.toplists || []).map((t) => analyzeToplist(t.rows, volumes)).filter((a) => a && a.kind !== 'raw')
+  const flowsList = lists.find((a) => a.kind === 'flows' && !a.hasProto) || lists.find((a) => a.kind === 'flows')
+  const connList = lists.find((a) => a.kind === 'flows' && (a.hasProto || a.hasPorts))
+  const partsList = lists.find((a) => a.kind === 'parts' && a.items.some((it) => !it.other && !/^\d+$/.test(String(it.label).trim())))
+  const basis = flowsList?.basis || connList?.basis || partsList?.basis || 'none'
+
+  // machines : volume de chaque adresse, comme expéditeur ou destinataire
+  const hosts = new Map()
+  let flowTotal = 0
+  ;(flowsList?.items || []).filter((it) => !it.other && it.value > 0).forEach((it) => {
+    flowTotal += it.value
+    ;[it.src, it.dst].forEach((h) => {
+      if (!h) return
+      const cur = hosts.get(h) || { value: 0, out: 0, in: 0 }
+      cur.value += it.value
+      if (h === it.src) cur.out += it.value
+      if (h === it.dst) cur.in += it.value
+      hosts.set(h, cur)
+    })
+  })
+  if (flowsList) flowTotal = flowsList.total || flowTotal
+  const machines = [...hosts].map(([raw, v]) => ({ raw, ...parseHost(raw), ...v, pct: flowTotal ? Math.min(100, (v.value / flowTotal) * 100) : 0 }))
+    .sort((a, b) => b.value - a.value)
+
+  // familles de trafic (canaux PRTG)
+  let families = []
+  if (partsList && partsList.basis !== 'none') {
+    families = partsList.items.filter((it) => it.value > 0).map((it) => ({ key: it.other ? 'Autre' : it.label, value: it.value, pct: it.pct }))
+  } else if (volumes) {
+    const tot = Object.entries(volumes).filter(([k]) => !/^total$/i.test(k)).reduce((a, [, v]) => a + v, 0)
+    families = share(new Map(Object.entries(volumes).filter(([k, v]) => !/^total$/i.test(k) && v > 0)), tot)
+  }
+  families = families.map((f) => ({ ...f, ...category(f.key) })).sort((a, b) => b.value - a.value)
+
+  // TCP / UDP et services
+  const transport = new Map()
+  const services = new Map()
+  let connTotal = 0
+  ;(connList?.items || []).filter((it) => !it.other && it.value > 0).forEach((it) => {
+    connTotal += it.value
+    if (it.proto) {
+      const p = protoName(it.proto).replace(/\s*\(\d+\)$/, '') || 'Autre'
+      transport.set(p, (transport.get(p) || 0) + it.value)
+    }
+    const port = servicePort(it.srcPort, it.dstPort)
+    if (port) services.set(port, (services.get(port) || 0) + it.value)
+  })
+  const protocols = share(transport, connTotal)
+  const ports = share(services, connTotal).map((s) => ({ ...s, port: s.key, label: PORTS[s.key] || `Port ${s.key}` }))
+
+  return { machines, families, protocols, ports, basis, connBasis: connList?.basis || basis, familyBasis: partsList?.basis || (volumes ? 'channel-volume' : 'none') }
 }
