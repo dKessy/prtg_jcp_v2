@@ -23,7 +23,7 @@ warn() { printf '\033[1;33m[!] %s\033[0m\n' "$*"; }
 
 step "Paquets système"
 apt-get update -qq
-apt-get install -y -qq nginx python3 python3-venv python3-pip git curl ca-certificates openssl >/dev/null
+apt-get install -y -qq --no-install-recommends nginx python3 python3-venv git curl ca-certificates openssl >/dev/null
 
 # Vite 8 demande Node 20.19+ ; Debian 12 fournit Node 18 -> dépôt officiel NodeSource (Node 22)
 node_ok() {
@@ -33,7 +33,7 @@ node_ok() {
 if ! node_ok; then
   step "Installation de Node.js 22 (NodeSource)"
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
-  apt-get install -y -qq nodejs >/dev/null
+  apt-get install -y -qq --no-install-recommends nodejs >/dev/null
 fi
 echo "Node $(node -v), npm $(npm -v)"
 
